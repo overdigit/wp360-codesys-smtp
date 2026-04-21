@@ -1,0 +1,11 @@
+[package]
+name = "wp360-codesys-smtp"
+version = "0.1.0"
+edition = "2024"
+
+[dependencies]
+inotify = "0.11.1"
+lettre = { version = "0.11.21", features = ["serde"] }
+serde = { version = "1.0.228", features = ["derive"] }
+serde-xml-rs = "0.8.2"
+serde_repr = "0.1.20"
