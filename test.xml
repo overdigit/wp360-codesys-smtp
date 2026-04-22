@@ -1,1 +1,2 @@
-<Connection><hostname>sandbox.smtp.mailtrap.io</hostname><port>465</port><tls>2</tls><username>da871a96aa3d93</username><password>fe0afe8b33f69d</password><timeout>-1</timeout></Connection><Mail><from>bogus@nixo.la</from><to>me@nixo.la</to><subject>Hi</subject><body>Hi again</body></Mail>
+<Connection><hostname>sandbox.smtp.mailtrap.io</hostname><port>465</port><tls>2</tls><username>da871a96aa3d93</username><password>fe0afe8b33f69d</password><timeout>1</timeout></Connection><Mail><from>bogus@nixo.la</from><to>me@nixo.la</to><subject>Hi</subject><body>Hi again</body><attachment><path>hi.txt</path><mimetype>text/plain</mimetype></attachment>
+<attachment><path>hi2.txt</path></attachment></Mail>

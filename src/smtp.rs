@@ -1,38 +1,44 @@
 use serde::{Deserialize, Serialize};
 use serde_repr::Deserialize_repr;
-use std::fs::File;
-use std::io::prelude::*;
+use std::io::Write;
 use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
 
-use lettre::message::{Mailbox, header::ContentType};
+use lettre::message::{Attachment, MultiPart, SinglePart, header::ContentType};
 use lettre::transport::smtp::authentication::Credentials;
 use lettre::{Message, SmtpTransport, Transport};
 
 #[derive(Deserialize_repr, Debug)]
 #[repr(u8)]
 enum TlsType {
-    No = 0, // No TLS
-    Tls = 1, // Implicit TLS
+    No = 0,       // No TLS
+    Tls = 1,      // Implicit TLS
     StartTls = 2, // Explicit TLS
 }
 
 #[derive(Deserialize, Debug)]
 struct Connection {
     hostname: String, // Relay hostname
-    port: u16, // Port to attempt connection to (no default, up to Codesys/client)
-    tls: TlsType, 
+    port: u16,        // Port to attempt connection to (no default, up to Codesys/client)
+    tls: TlsType,
     username: String,
     password: String,
-    timeout: i32,
+    timeout: Option<u64>,
 }
+
+#[derive(Deserialize, Debug)]
+struct AttachmentData {
+    path: PathBuf,
+    mimetype: Option<String>,
+}
+
 #[derive(Deserialize, Debug)]
 struct Mail {
-    from: Option<String>,
+    from: String,
     to: String,
     subject: String,
-//    attachments: Option<Vec<PathBuf>>, // Array of file paths to attach
+    #[serde(rename = "attachment")]
+    attachments: Option<Vec<AttachmentData>>, // Array of attachments
     body: String, // Plaintext body
 }
 
@@ -42,10 +48,47 @@ enum SmtpResult {
     Error(SmtpError),
 }
 
-#[derive(Serialize, Debug)]
-struct SmtpError {
-    error: u8,
-    smtp_code: Option<lettre::transport::smtp::response::Code>,
+#[derive(Debug)]
+enum SmtpError {
+    Lettre(lettre::transport::smtp::Error),
+    InvalidAttachmentPath,
+    InvalidAttachmentMimetype,
+    InvalidFromAddress,
+    InvalidToAddress,
+    InvalidConnectionData,
+    UnreadableAttachmentFile,
+}
+const SMTP_ERROR_CODE_BASE: u32 = 5000;
+impl Serialize for SmtpError {
+    fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
+    where
+        S: serde::ser::Serializer,
+    {
+        match self {
+            SmtpError::Lettre(e) => todo!(),
+            SmtpError::InvalidAttachmentPath => {
+                serializer.serialize_u32(SMTP_ERROR_CODE_BASE + 129)
+            }
+            SmtpError::InvalidAttachmentMimetype => {
+                serializer.serialize_u32(SMTP_ERROR_CODE_BASE + 130)
+            }
+            SmtpError::InvalidFromAddress => serializer.serialize_u32(SMTP_ERROR_CODE_BASE + 131),
+            SmtpError::InvalidToAddress => serializer.serialize_u32(SMTP_ERROR_CODE_BASE + 132),
+            SmtpError::InvalidConnectionData => {
+                serializer.serialize_u32(SMTP_ERROR_CODE_BASE + 133)
+            }
+            SmtpError::UnreadableAttachmentFile => {
+                serializer.serialize_u32(SMTP_ERROR_CODE_BASE + 134)
+            }
+        }
+    }
+}
+
+fn fatal_error(mut stream: &UnixStream, res: SmtpResult) {
+    // Reasoning for ignoring these errors: we're quitting anyway, nothing more we can do
+    let _ = serde_xml_rs::ser::to_writer(&mut stream, &res);
+    let _ = stream.flush();
+    let _ = stream.shutdown(std::net::Shutdown::Both);
 }
 
 pub fn client(mut stream: UnixStream) {
@@ -53,8 +96,8 @@ pub fn client(mut stream: UnixStream) {
         match serde_xml_rs::de::from_reader::<Connection, &mut UnixStream>(&mut stream) {
             Ok(m) => m,
             Err(e) => {
-                println!("{:?}", e);
-                todo!();
+                fatal_error(&stream, SmtpResult::Error(SmtpError::InvalidConnectionData));
+                return;
             }
         };
 
@@ -70,19 +113,29 @@ pub fn client(mut stream: UnixStream) {
     };
 
     let credentials = Credentials::new(command.username, command.password);
-    let mailer = mailer.credentials(credentials)
-        .timeout(if command.timeout < 0 {None} else {Some(std::time::Duration::from_millis(command.timeout.try_into().unwrap()))})
+    let mailer = mailer
+        .credentials(credentials)
+        .timeout(command.timeout.map(std::time::Duration::from_millis))
         .port(command.port)
         .build();
 
+    match mailer.test_connection() {
+        Ok(_) => {}
+        Err(e) => {
+            println!("{:?}", e);
+            todo!();
+        }
+    }
+
     loop {
-        let email_data: Mail = match serde_xml_rs::de::from_reader::<Mail, &mut UnixStream>(&mut stream) {
-            Ok(t) => t,
-            Err(e) => {
-                println!("{:?}", e);
-                todo!()
-            },
-        };
+        let email_data: Mail =
+            match serde_xml_rs::de::from_reader::<Mail, &mut UnixStream>(&mut stream) {
+                Ok(t) => t,
+                Err(e) => {
+                    println!("{:?}", e);
+                    todo!()
+                }
+            };
         let res = send_email(&mailer, email_data);
         let Ok(()) = serde_xml_rs::ser::to_writer(&mut stream, &res) else {
             break;
@@ -91,32 +144,66 @@ pub fn client(mut stream: UnixStream) {
 }
 
 fn send_email(mailer: &SmtpTransport, mail: Mail) -> SmtpResult {
-    let mut email_builder = Message::builder();
-    if mail.from.is_some() {
-        email_builder = email_builder.from(mail.from.unwrap().parse().unwrap());
-    }
-    let email = email_builder.to(mail.to.parse().unwrap())
+    let Ok(from) = mail.from.parse() else { todo!() };
+    let Ok(to) = mail.to.parse() else { todo!() };
+    let email_builder = Message::builder()
+        .from(from)
+        .to(to)
         .subject(mail.subject)
-        .header(ContentType::TEXT_PLAIN)
-        .body(mail.body.clone())
-        .unwrap(); // TODO: hell no
+        .header(ContentType::TEXT_PLAIN);
+
+    let email = match mail.attachments {
+        Some(v) if !v.is_empty() => {
+            // There are attachments
+            let mut body = MultiPart::mixed().singlepart(SinglePart::plain(mail.body));
+            for a in v.iter() {
+                let Ok(mimetype) = a
+                    .mimetype
+                    .clone()
+                    .unwrap_or("application/octet-stream".to_owned())
+                    .parse()
+                else {
+                    return SmtpResult::Error(SmtpError::InvalidAttachmentMimetype);
+                };
+                let path = match codesys_path(&a.path) {
+                    Ok(t) => t,
+                    Err(e) => return SmtpResult::Error(e),
+                };
+                let Ok(filebody) = std::fs::read(&path) else {
+                    return SmtpResult::Error(SmtpError::UnreadableAttachmentFile);
+                };
+                let attachment =
+                    Attachment::new(path.file_name().unwrap().to_string_lossy().to_string())
+                        .body(filebody, mimetype);
+                body = body.singlepart(attachment);
+            }
+            email_builder.multipart(body).unwrap() // TODO: ununwrap
+        }
+        _ => {
+            // No attachments
+            email_builder.body(mail.body).unwrap() // TODO: hell no
+        }
+    };
 
     let res = mailer.send(&email);
-    println!("{:?}", res);
-    SmtpResult::Success
+    match res {
+        Ok(_) => SmtpResult::Success,
+        Err(e) => SmtpResult::Error(SmtpError::Lettre(e)),
+    }
 }
 
 fn codesys_path(path: &Path) -> Result<PathBuf, SmtpError> {
     let base_path = Path::new("/var/opt/codesys/PlcLogic/");
+    let usb_path = Path::new("/media/root/");
     let complete_path = base_path.join(path);
-    
-    if !complete_path.is_file() {
-        return Err( SmtpError { error: 129, smtp_code: None });
-    }
 
     let true_path = complete_path.canonicalize().unwrap();
-    if !true_path.starts_with(base_path) {
-        return Err(SmtpError { error: 130, smtp_code: None });
+    if !true_path.starts_with(base_path) && !true_path.starts_with(usb_path) {
+        return Err(SmtpError::InvalidAttachmentPath);
     }
+    if !complete_path.is_file() {
+        return Err(SmtpError::InvalidAttachmentPath);
+    }
+
     Ok(true_path)
 }
