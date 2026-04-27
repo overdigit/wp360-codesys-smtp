@@ -57,6 +57,8 @@ enum SmtpError {
     InvalidToAddress,
     InvalidConnectionData,
     UnreadableAttachmentFile,
+    SyntaxError,
+    //IOError,
 }
 const SMTP_ERROR_CODE_BASE: u32 = 5000;
 impl Serialize for SmtpError {
@@ -65,7 +67,22 @@ impl Serialize for SmtpError {
         S: serde::ser::Serializer,
     {
         match self {
-            SmtpError::Lettre(e) => todo!(),
+            SmtpError::Lettre(e) => {
+                let code = 
+                    if e.is_response()           { 64.0 } else { 0.0 } + 
+                    if e.is_client()             { 32.0 } else { 0.0 } +
+                    if e.is_transient()          { 16.0 } else { 0.0 } +
+                    if e.is_permanent()          {  8.0 } else { 0.0 } +
+                    if e.is_timeout()            {  4.0 } else { 0.0 } +
+                    if e.is_tls()                {  2.0 } else { 0.0 } +
+                    if e.is_transport_shutdown() {  1.0 } else { 0.0 } +
+                    match e.status() {
+                        Some(c) => ((c.severity as u16) * 100 + (c.category as u16) * 10 + (c.detail as u16) ) as f64 / 1000.0,
+                        None => 0.0,
+                    };
+                
+                serializer.serialize_f64(SMTP_ERROR_CODE_BASE as f64 + code)
+            }
             SmtpError::InvalidAttachmentPath => {
                 serializer.serialize_u32(SMTP_ERROR_CODE_BASE + 129)
             }
@@ -79,6 +96,9 @@ impl Serialize for SmtpError {
             }
             SmtpError::UnreadableAttachmentFile => {
                 serializer.serialize_u32(SMTP_ERROR_CODE_BASE + 134)
+            }
+            SmtpError::SyntaxError => {
+                serializer.serialize_u32(SMTP_ERROR_CODE_BASE + 135)
             }
         }
     }
@@ -95,7 +115,7 @@ pub fn client(mut stream: UnixStream) {
     let command: Connection =
         match serde_xml_rs::de::from_reader::<Connection, &mut UnixStream>(&mut stream) {
             Ok(m) => m,
-            Err(e) => {
+            Err(_) => {
                 fatal_error(&stream, SmtpResult::Error(SmtpError::InvalidConnectionData));
                 return;
             }
@@ -109,7 +129,11 @@ pub fn client(mut stream: UnixStream) {
 
     let mailer = match mailer {
         Ok(m) => m,
-        Err(e) => todo!(),
+        Err(e) => {
+            eprintln!("{:?}", e);
+            fatal_error(&stream, SmtpResult::Error(SmtpError::Lettre(e)));
+            return;
+        }
     };
 
     let credentials = Credentials::new(command.username, command.password);
@@ -120,10 +144,14 @@ pub fn client(mut stream: UnixStream) {
         .build();
 
     match mailer.test_connection() {
-        Ok(_) => {}
+        Ok(_) => {
+            serde_xml_rs::ser::to_writer(&mut stream, &SmtpResult::Success);
+        }
         Err(e) => {
-            println!("{:?}", e);
-            todo!();
+            eprintln!("{:?}", e);
+            fatal_error(&mut stream, SmtpResult::Error(SmtpError::Lettre(e)));
+            mailer.shutdown();
+            return;
         }
     }
 
@@ -132,8 +160,10 @@ pub fn client(mut stream: UnixStream) {
             match serde_xml_rs::de::from_reader::<Mail, &mut UnixStream>(&mut stream) {
                 Ok(t) => t,
                 Err(e) => {
-                    println!("{:?}", e);
-                    todo!()
+                    eprintln!("{:?}", e);
+                    serde_xml_rs::ser::to_writer(&mut stream, &SmtpResult::Error(SmtpError::SyntaxError));
+                    mailer.shutdown();
+                    return;
                 }
             };
         let res = send_email(&mailer, email_data);
@@ -144,8 +174,12 @@ pub fn client(mut stream: UnixStream) {
 }
 
 fn send_email(mailer: &SmtpTransport, mail: Mail) -> SmtpResult {
-    let Ok(from) = mail.from.parse() else { todo!() };
-    let Ok(to) = mail.to.parse() else { todo!() };
+    let Ok(from) = mail.from.parse() else {
+        return SmtpResult::Error(SmtpError::InvalidFromAddress);
+    };
+    let Ok(to) = mail.to.parse() else {
+        return SmtpResult::Error(SmtpError::InvalidToAddress);
+    };
     let email_builder = Message::builder()
         .from(from)
         .to(to)
@@ -188,7 +222,10 @@ fn send_email(mailer: &SmtpTransport, mail: Mail) -> SmtpResult {
     let res = mailer.send(&email);
     match res {
         Ok(_) => SmtpResult::Success,
-        Err(e) => SmtpResult::Error(SmtpError::Lettre(e)),
+        Err(e) => {
+            eprintln!("{:?}", e);
+            SmtpResult::Error(SmtpError::Lettre(e))
+        }
     }
 }
 
