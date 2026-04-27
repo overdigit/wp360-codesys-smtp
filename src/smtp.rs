@@ -43,6 +43,7 @@ struct Mail {
 }
 
 #[derive(Serialize, Debug)]
+#[serde(rename = "Result")]
 enum SmtpResult {
     Success,
     Error(SmtpError),
@@ -149,7 +150,7 @@ pub fn client(mut stream: UnixStream) {
         }
         Err(e) => {
             eprintln!("{:?}", e);
-            fatal_error(&mut stream, SmtpResult::Error(SmtpError::Lettre(e)));
+            fatal_error(&stream, SmtpResult::Error(SmtpError::Lettre(e)));
             mailer.shutdown();
             return;
         }
