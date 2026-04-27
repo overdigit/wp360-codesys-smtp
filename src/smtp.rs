@@ -34,7 +34,8 @@ struct AttachmentData {
 
 #[derive(Deserialize, Debug)]
 struct Mail {
-    from: String,
+    from_alias: Option<String>,
+    from_address: String,
     to: String,
     subject: String,
     #[serde(rename = "attachment")]
@@ -175,9 +176,10 @@ pub fn client(mut stream: UnixStream) {
 }
 
 fn send_email(mailer: &SmtpTransport, mail: Mail) -> SmtpResult {
-    let Ok(from) = mail.from.parse() else {
+    let Ok(from_address) = mail.from_address.parse() else {
         return SmtpResult::Error(SmtpError::InvalidFromAddress);
     };
+    let from = lettre::message::Mailbox::new(mail.from_alias, from_address);
     let Ok(to) = mail.to.parse() else {
         return SmtpResult::Error(SmtpError::InvalidToAddress);
     };
