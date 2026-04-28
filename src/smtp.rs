@@ -237,7 +237,9 @@ fn codesys_path(path: &Path) -> Result<PathBuf, SmtpError> {
     let usb_path = Path::new("/media/root/");
     let complete_path = base_path.join(path);
 
-    let true_path = complete_path.canonicalize().unwrap();
+    let Ok(true_path) = complete_path.canonicalize() else {
+        return Err(SmtpError::InvalidAttachmentPath);
+    };
     if !true_path.starts_with(base_path) && !true_path.starts_with(usb_path) {
         return Err(SmtpError::InvalidAttachmentPath);
     }
