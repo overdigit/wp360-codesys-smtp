@@ -31,16 +31,30 @@ struct AttachmentData {
     path: PathBuf,
     mimetype: Option<String>,
 }
+#[derive(Deserialize, Debug)]
+struct InlineAttachmentData {
+    id: String,
+    //#[serde(flatten)]
+    attachment: AttachmentData,
+}
+#[derive(Deserialize, Debug)]
+struct Body {
+    content: String,
+    mimetype: Option<String>,
+    #[serde(rename = "inline", default)]
+    attachments: Vec<InlineAttachmentData>,
+}
 
 #[derive(Deserialize, Debug)]
 struct Mail {
     from_alias: Option<String>,
     from_address: String,
-    to: String,
+    to: Vec<String>,
     subject: String,
-    #[serde(rename = "attachment")]
-    attachments: Option<Vec<AttachmentData>>, // Array of attachments
-    body: String, // Plaintext body
+    #[serde(rename = "body")]
+    bodies: Vec<Body>,
+    #[serde(rename = "inline", default)]
+    attachments: Vec<AttachmentData>, // Array of attachments
 }
 
 #[derive(Serialize, Debug)]
@@ -60,6 +74,7 @@ enum SmtpError {
     InvalidConnectionData,
     UnreadableAttachmentFile,
     SyntaxError,
+    InvalidBodyMimetype,
     //IOError,
 }
 const SMTP_ERROR_CODE_BASE: u32 = 5000;
@@ -70,7 +85,7 @@ impl Serialize for SmtpError {
     {
         match self {
             SmtpError::Lettre(e) => {
-                let code = 
+                let code =                        128.0                + 
                     if e.is_response()           { 64.0 } else { 0.0 } + 
                     if e.is_client()             { 32.0 } else { 0.0 } +
                     if e.is_transient()          { 16.0 } else { 0.0 } +
@@ -86,21 +101,24 @@ impl Serialize for SmtpError {
                 serializer.serialize_f64(SMTP_ERROR_CODE_BASE as f64 + code)
             }
             SmtpError::InvalidAttachmentPath => {
-                serializer.serialize_u32(SMTP_ERROR_CODE_BASE + 129)
+                serializer.serialize_u32(SMTP_ERROR_CODE_BASE + 1)
             }
             SmtpError::InvalidAttachmentMimetype => {
-                serializer.serialize_u32(SMTP_ERROR_CODE_BASE + 130)
+                serializer.serialize_u32(SMTP_ERROR_CODE_BASE + 2)
             }
-            SmtpError::InvalidFromAddress => serializer.serialize_u32(SMTP_ERROR_CODE_BASE + 131),
-            SmtpError::InvalidToAddress => serializer.serialize_u32(SMTP_ERROR_CODE_BASE + 132),
+            SmtpError::InvalidFromAddress => serializer.serialize_u32(SMTP_ERROR_CODE_BASE + 3),
+            SmtpError::InvalidToAddress => serializer.serialize_u32(SMTP_ERROR_CODE_BASE + 4),
             SmtpError::InvalidConnectionData => {
-                serializer.serialize_u32(SMTP_ERROR_CODE_BASE + 133)
+                serializer.serialize_u32(SMTP_ERROR_CODE_BASE + 5)
             }
             SmtpError::UnreadableAttachmentFile => {
-                serializer.serialize_u32(SMTP_ERROR_CODE_BASE + 134)
+                serializer.serialize_u32(SMTP_ERROR_CODE_BASE + 6)
             }
             SmtpError::SyntaxError => {
-                serializer.serialize_u32(SMTP_ERROR_CODE_BASE + 135)
+                serializer.serialize_u32(SMTP_ERROR_CODE_BASE + 7)
+            }
+            SmtpError::InvalidBodyMimetype => {
+                serializer.serialize_u32(SMTP_ERROR_CODE_BASE + 8)
             }
         }
     }
@@ -180,47 +198,74 @@ fn send_email(mailer: &SmtpTransport, mail: Mail) -> SmtpResult {
         return SmtpResult::Error(SmtpError::InvalidFromAddress);
     };
     let from = lettre::message::Mailbox::new(mail.from_alias, from_address);
-    let Ok(to) = mail.to.parse() else {
-        return SmtpResult::Error(SmtpError::InvalidToAddress);
-    };
-    let email_builder = Message::builder()
-        .from(from)
-        .to(to)
-        .subject(mail.subject)
-        .header(ContentType::TEXT_PLAIN);
+    //let Ok(to) = mail.to.parse() else {
+    //    return SmtpResult::Error(SmtpError::InvalidToAddress);
+    //};
+    let mut email_builder = Message::builder()
+        .from(from);
+    
+    for a in mail.to.iter() {
+        let Ok(to) = a.parse() else {
+            return SmtpResult::Error(SmtpError::InvalidToAddress);
+        };
+        email_builder = email_builder.to(to);
+    }
 
-    let email = match mail.attachments {
-        Some(v) if !v.is_empty() => {
-            // There are attachments
-            let mut body = MultiPart::mixed().singlepart(SinglePart::plain(mail.body));
-            for a in v.iter() {
-                let Ok(mimetype) = a
-                    .mimetype
-                    .clone()
-                    .unwrap_or("application/octet-stream".to_owned())
-                    .parse()
-                else {
-                    return SmtpResult::Error(SmtpError::InvalidAttachmentMimetype);
-                };
-                let path = match codesys_path(&a.path) {
-                    Ok(t) => t,
-                    Err(e) => return SmtpResult::Error(e),
-                };
-                let Ok(filebody) = std::fs::read(&path) else {
-                    return SmtpResult::Error(SmtpError::UnreadableAttachmentFile);
-                };
-                let attachment =
-                    Attachment::new(path.file_name().unwrap().to_string_lossy().to_string())
-                        .body(filebody, mimetype);
-                body = body.singlepart(attachment);
-            }
-            email_builder.multipart(body).unwrap() // TODO: ununwrap
+    email_builder = email_builder.subject(mail.subject);
+    let mut bodies  = MultiPart::alternative().build();
+
+    for body in mail.bodies.iter() {
+        eprintln!("{:?}", body);
+        let Ok(mimetype) = body.mimetype.clone().unwrap_or("text/plain".to_owned()).parse()
+        else {
+            return SmtpResult::Error(SmtpError::InvalidBodyMimetype);
+        };
+        let mut body_multipart = MultiPart::related()
+            .singlepart(SinglePart::builder()
+                .content_type(mimetype)
+                .body(body.content.clone())
+            );
+        for attachment in body.attachments.iter() {
+            let (_name, attachment_body) = match fetch_attachment(&attachment.attachment) {
+                Ok((_name, b)) => (_name, b),
+                Err(e) => return SmtpResult::Error(e),
+            };
+            let Ok(mimetype) = attachment.attachment.mimetype.clone().unwrap_or("application/octet-stream".to_owned()).parse()
+            else {
+                return SmtpResult::Error(SmtpError::InvalidAttachmentMimetype);
+            };
+            println!("Attaching {:?}", _name);
+            body_multipart = body_multipart.singlepart(
+                Attachment::new_inline(attachment.id.clone())
+                    .body(attachment_body, mimetype)
+            );
         }
-        _ => {
-            // No attachments
-            email_builder.body(mail.body).unwrap() // TODO: hell no
-        }
-    };
+
+        bodies = bodies.multipart(body_multipart);
+    }
+
+    let mut content = MultiPart::mixed()
+        .multipart(bodies);
+
+    for a in mail.attachments.iter() {
+        let Ok(mimetype) = a
+            .mimetype
+            .clone()
+            .unwrap_or("application/octet-stream".to_owned())
+            .parse()
+        else {
+            return SmtpResult::Error(SmtpError::InvalidAttachmentMimetype);
+        };
+        let (attachment_name, attachment_body) = match fetch_attachment(a) {
+            Ok((a, b)) => (a, b),
+            Err(e) => return SmtpResult::Error(e),
+        };
+        let attachment =
+            Attachment::new(attachment_name)
+                .body(attachment_body, mimetype);
+        content = content.singlepart(attachment);
+    }
+    let email = email_builder.multipart(content).unwrap(); // TODO: ununwrap
 
     let res = mailer.send(&email);
     match res {
@@ -230,6 +275,15 @@ fn send_email(mailer: &SmtpTransport, mail: Mail) -> SmtpResult {
             SmtpResult::Error(SmtpError::Lettre(e))
         }
     }
+}
+
+fn fetch_attachment(a: &AttachmentData) -> Result<(String, Vec<u8>), SmtpError> {
+    let path = codesys_path(&a.path)?;
+
+    let Ok(filebody) = std::fs::read(&path) else {
+        return Err(SmtpError::UnreadableAttachmentFile);
+    };
+    Ok((path.file_name().unwrap().to_string_lossy().to_string(), filebody))
 }
 
 fn codesys_path(path: &Path) -> Result<PathBuf, SmtpError> {
