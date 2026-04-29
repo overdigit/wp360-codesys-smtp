@@ -1,5 +1,7 @@
 [package]
 name = "wp360-codesys-smtp"
+authors = ["OVERDIGIT <info@overdigit.com>"]
+description = "A SMTP external client daemon for CODESYS."
 version = "0.1.0"
 edition = "2024"
 
