@@ -1024,7 +1024,7 @@ dependencies = [
 
 [[package]]
 name = "wp360-codesys-smtp"
-version = "0.1.2"
+version = "0.1.3"
 dependencies = [
  "inotify",
  "lettre",
