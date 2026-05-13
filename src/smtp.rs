@@ -54,7 +54,7 @@ struct Mail {
     subject: String,
     #[serde(rename = "body")]
     bodies: Vec<Body>,
-    #[serde(rename = "inline", default)]
+    #[serde(rename = "attachment", default)]
     attachments: Vec<AttachmentData>, // Array of attachments
 }
 
