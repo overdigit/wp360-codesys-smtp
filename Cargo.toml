@@ -13,9 +13,13 @@ serde-xml-rs = "0.8.2"
 serde_repr = "0.1.20"
 
 [package.metadata.deb]
+revision = "2"
 maintainer-scripts = "debian/"
 section = "misc"
 systemd-units = { }
 extended-description = """\
 A SMTP client, using XML messages via Unix Domain Sockets as its interface.\
 Meant for use on OVERDIGIT WP360 PLC devices via the OVERDIGIT WP360 CODESYS library."""
+assets = [
+    ["target/release/wp360-codesys-smtp", "usr/libexec/wp360-codesys-smtp/", "755"],
+]
