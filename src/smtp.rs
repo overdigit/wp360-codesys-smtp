@@ -122,7 +122,7 @@ enum SmtpError {
     InvalidBodyMimetype,
     //IOError,
 }
-const SMTP_ERROR_CODE_BASE: u32 = 5000;
+const SMTP_ERROR_CODE_BASE: u32 = 0;
 /*impl Serialize for SmtpError {
     fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
     where
