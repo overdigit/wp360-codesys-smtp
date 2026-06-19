@@ -1,13 +1,16 @@
 use serde::{Deserialize, Serialize};
 use serde_repr::Deserialize_repr;
+use std::collections::HashMap;
+use std::error::Error;
 use std::io::Write;
 use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
-use std::error::Error;
 
-use lettre::message::{Attachment, MultiPart, SinglePart, header::ContentType};
+use lettre::message::{Attachment, MultiPart, SinglePart};
 use lettre::transport::smtp::authentication::Credentials;
 use lettre::{Message, SmtpTransport, Transport};
+
+use crate::PLACEHOLDERS;
 
 #[derive(Deserialize_repr, Debug)]
 #[repr(u8)]
@@ -84,28 +87,28 @@ impl From<SmtpError> for SmtpErrorRepr {
             SmtpError::UnreadableAttachmentFile => 12,
             SmtpError::SyntaxError => 14,
             SmtpError::InvalidBodyMimetype => 16,
+            #[expect(clippy::bool_to_int_with_if)]
             SmtpError::Lettre(ref e) => {
-                128                                            + 
-                if e.is_transient()          { 64 } else { 0 } +
-                if e.is_permanent()          { 32 } else { 0 } +
-                if e.is_response()           { 16 } else { 0 } +
-                if e.is_client()             {  8 } else { 0 } +
-                if e.is_timeout()            {  4 } else { 0 } +
-                if e.is_tls()                {  2 } else { 0 } +
-                if e.is_transport_shutdown() {  1 } else { 0 }
+                128 + if e.is_transient()         { 64 } else { 0 }
+                    + if e.is_permanent()         { 32 } else { 0 }
+                    + if e.is_response()          { 16 } else { 0 }
+                    + if e.is_client()             { 8 } else { 0 }
+                    + if e.is_timeout()            { 4 } else { 0 }
+                    + if e.is_tls()                { 2 } else { 0 }
+                    + if e.is_transport_shutdown() { 1 } else { 0 }
             }
         } + SMTP_ERROR_CODE_BASE;
         let smtp = match e {
-            SmtpError::Lettre(ref e) => e.status().map(|c| (c.severity as u32) * 100 + (c.category as u32) * 10 + (c.detail as u32)),
+            SmtpError::Lettre(ref e) => e
+                .status()
+                .map(|c| (c.severity as u32) * 100 + (c.category as u32) * 10 + (c.detail as u32)),
             _ => None,
         };
         let detail = match e {
-            SmtpError::Lettre(e) => {
-                e.source().map(|s| s.to_string())
-            }
+            SmtpError::Lettre(e) => e.source().map(std::string::ToString::to_string),
             _ => None,
         };
-        Self {code, smtp, detail}
+        Self { code, smtp, detail }
     }
 }
 
@@ -130,8 +133,8 @@ const SMTP_ERROR_CODE_BASE: u32 = 0;
     {
         match self {
             SmtpError::Lettre(e) => {
-                let code =                        128.0                + 
-                    if e.is_response()           { 64.0 } else { 0.0 } + 
+                let code =                        128.0                +
+                    if e.is_response()           { 64.0 } else { 0.0 } +
                     if e.is_client()             { 32.0 } else { 0.0 } +
                     if e.is_transient()          { 16.0 } else { 0.0 } +
                     if e.is_permanent()          {  8.0 } else { 0.0 } +
@@ -142,7 +145,7 @@ const SMTP_ERROR_CODE_BASE: u32 = 0;
                         Some(c) => ((c.severity as u16) * 100 + (c.category as u16) * 10 + (c.detail as u16) ) as f64 / 1000.0,
                         None => 0.0,
                     };
-                
+
                 serializer.serialize_f64(SMTP_ERROR_CODE_BASE as f64 + code)
             }
             SmtpError::InvalidAttachmentPath => {
@@ -169,7 +172,7 @@ const SMTP_ERROR_CODE_BASE: u32 = 0;
     }
 }*/
 
-fn fatal_error(mut stream: &UnixStream, res: SmtpResult) {
+fn fatal_error(mut stream: &UnixStream, res: &SmtpResult) {
     // Reasoning for ignoring these errors: we're quitting anyway, nothing more we can do
     let _ = serde_xml_rs::ser::to_writer(&mut stream, &res);
     let _ = stream.flush();
@@ -178,12 +181,14 @@ fn fatal_error(mut stream: &UnixStream, res: SmtpResult) {
 
 pub fn client(mut stream: UnixStream) {
     let command: Connection =
-        match serde_xml_rs::de::from_reader::<Connection, &mut UnixStream>(&mut stream) {
-            Ok(m) => m,
-            Err(_) => {
-                fatal_error(&stream, SmtpResult::Error(SmtpError::InvalidConnectionData.into()));
-                return;
-            }
+        if let Ok(m) = serde_xml_rs::de::from_reader::<Connection, &mut UnixStream>(&mut stream) {
+            m
+        } else {
+            fatal_error(
+                &stream,
+                &SmtpResult::Error(SmtpError::InvalidConnectionData.into()),
+            );
+            return;
         };
 
     let mailer = match command.tls {
@@ -195,8 +200,8 @@ pub fn client(mut stream: UnixStream) {
     let mailer = match mailer {
         Ok(m) => m,
         Err(e) => {
-            eprintln!("{:?}", e);
-            fatal_error(&stream, SmtpResult::Error(SmtpError::Lettre(e).into()));
+            eprintln!("{e:?}");
+            fatal_error(&stream, &SmtpResult::Error(SmtpError::Lettre(e).into()));
             return;
         }
     };
@@ -208,16 +213,17 @@ pub fn client(mut stream: UnixStream) {
         .port(command.port)
         .build();
 
-    match mailer.test_connection() {
-        Ok(_) => {
-            serde_xml_rs::ser::to_writer(&mut stream, &SmtpResult::Success);
-        }
-        Err(e) => {
-            eprintln!("{:?}", e);
-            fatal_error(&stream, SmtpResult::Error(SmtpError::Lettre(e).into()));
-            mailer.shutdown();
-            return;
-        }
+    if let Err(e) = mailer.test_connection() {
+        eprintln!("{e:?}");
+        fatal_error(&stream, &SmtpResult::Error(SmtpError::Lettre(e).into()));
+        mailer.shutdown();
+        return;
+    }
+
+    if let Err(e) = serde_xml_rs::ser::to_writer(&mut stream, &SmtpResult::Success) {
+        eprintln!("{e:?}");
+        mailer.shutdown();
+        return;
     }
 
     loop {
@@ -225,8 +231,11 @@ pub fn client(mut stream: UnixStream) {
             match serde_xml_rs::de::from_reader::<Mail, &mut UnixStream>(&mut stream) {
                 Ok(t) => t,
                 Err(e) => {
-                    eprintln!("{:?}", e);
-                    serde_xml_rs::ser::to_writer(&mut stream, &SmtpResult::Error(SmtpError::SyntaxError.into()));
+                    eprintln!("{e:?}");
+                    let _ = serde_xml_rs::ser::to_writer(
+                        &mut stream,
+                        &SmtpResult::Error(SmtpError::SyntaxError.into()),
+                    );
                     mailer.shutdown();
                     return;
                 }
@@ -246,10 +255,9 @@ fn send_email(mailer: &SmtpTransport, mail: Mail) -> SmtpResult {
     //let Ok(to) = mail.to.parse() else {
     //    return SmtpResult::Error(SmtpError::InvalidToAddress);
     //};
-    let mut email_builder = Message::builder()
-        .from(from);
-    
-    for a in mail.to.iter() {
+    let mut email_builder = Message::builder().from(from);
+
+    for a in &mail.to {
         let Ok(to) = a.parse() else {
             return SmtpResult::Error(SmtpError::InvalidToAddress.into());
         };
@@ -257,42 +265,47 @@ fn send_email(mailer: &SmtpTransport, mail: Mail) -> SmtpResult {
     }
 
     email_builder = email_builder.subject(mail.subject);
-    let mut bodies  = MultiPart::alternative().build();
+    let mut bodies = MultiPart::alternative().build();
 
-    for body in mail.bodies.iter() {
-        eprintln!("{:?}", body);
-        let Ok(mimetype) = body.mimetype.clone().unwrap_or("text/plain".to_owned()).parse()
+    for body in &mail.bodies {
+        let Ok(mimetype) = body
+            .mimetype
+            .clone()
+            .unwrap_or("text/plain".to_owned())
+            .parse()
         else {
             return SmtpResult::Error(SmtpError::InvalidBodyMimetype.into());
         };
-        let mut body_multipart = MultiPart::related()
-            .singlepart(SinglePart::builder()
+        let mut body_multipart = MultiPart::related().singlepart(
+            SinglePart::builder()
                 .content_type(mimetype)
-                .body(body.content.clone())
-            );
-        for attachment in body.attachments.iter() {
+                .body(body.content.clone()),
+        );
+        for attachment in &body.attachments {
             let (_name, attachment_body) = match fetch_attachment(&attachment.attachment) {
-                Ok((_name, b)) => (_name, b),
+                Ok((name, b)) => (name, b),
                 Err(e) => return SmtpResult::Error(e.into()),
             };
-            let Ok(mimetype) = attachment.attachment.mimetype.clone().unwrap_or("application/octet-stream".to_owned()).parse()
+            let Ok(mimetype) = attachment
+                .attachment
+                .mimetype
+                .clone()
+                .unwrap_or("application/octet-stream".to_owned())
+                .parse()
             else {
                 return SmtpResult::Error(SmtpError::InvalidAttachmentMimetype.into());
             };
-            println!("Attaching {:?}", _name);
             body_multipart = body_multipart.singlepart(
-                Attachment::new_inline(attachment.id.clone())
-                    .body(attachment_body, mimetype)
+                Attachment::new_inline(attachment.id.clone()).body(attachment_body, mimetype),
             );
         }
 
         bodies = bodies.multipart(body_multipart);
     }
 
-    let mut content = MultiPart::mixed()
-        .multipart(bodies);
+    let mut content = MultiPart::mixed().multipart(bodies);
 
-    for a in mail.attachments.iter() {
+    for a in &mail.attachments {
         let Ok(mimetype) = a
             .mimetype
             .clone()
@@ -305,9 +318,7 @@ fn send_email(mailer: &SmtpTransport, mail: Mail) -> SmtpResult {
             Ok((a, b)) => (a, b),
             Err(e) => return SmtpResult::Error(e.into()),
         };
-        let attachment =
-            Attachment::new(attachment_name)
-                .body(attachment_body, mimetype);
+        let attachment = Attachment::new(attachment_name).body(attachment_body, mimetype);
         content = content.singlepart(attachment);
     }
     let email = email_builder.multipart(content).unwrap(); // TODO: ununwrap
@@ -316,7 +327,7 @@ fn send_email(mailer: &SmtpTransport, mail: Mail) -> SmtpResult {
     match res {
         Ok(_) => SmtpResult::Success,
         Err(e) => {
-            eprintln!("{:?}", e);
+            eprintln!("{e:?}");
             SmtpResult::Error(SmtpError::Lettre(e).into())
         }
     }
@@ -328,18 +339,52 @@ fn fetch_attachment(a: &AttachmentData) -> Result<(String, Vec<u8>), SmtpError> 
     let Ok(filebody) = std::fs::read(&path) else {
         return Err(SmtpError::UnreadableAttachmentFile);
     };
-    Ok((path.file_name().unwrap().to_string_lossy().to_string(), filebody))
+    Ok((
+        path.file_name().unwrap().to_string_lossy().to_string(),
+        filebody,
+    ))
+}
+
+fn sub_path_placeholders(
+    path: &Path,
+    paths: &HashMap<&String, &Path>,
+) -> Result<PathBuf, SmtpError> {
+    let Some(first) = path.components().next() else {
+        return Err(SmtpError::InvalidAttachmentPath);
+    };
+
+    if let std::path::Component::Normal(f) = first
+        && let Some((_placeholder_id, placeholder_path)) = paths.iter().find(|(k, _v)| ****k == *f)
+    {
+        // TODO: fix this mess
+        let stripped_path = path.strip_prefix(first).unwrap();
+        let new_path = placeholder_path.join(stripped_path);
+        return Ok(new_path.clone());
+    }
+
+    Ok(path.to_owned())
 }
 
 fn codesys_path(path: &Path) -> Result<PathBuf, SmtpError> {
     let base_path = Path::new("/var/opt/codesys/PlcLogic/");
-    let usb_path = Path::new("/media/root/");
+    let mut paths = PLACEHOLDERS
+        .get()
+        .unwrap()
+        .iter()
+        .map(|(k, v)| (k, Path::new(v)))
+        .collect::<HashMap<_, _>>();
+    let empty_string = &String::new();
+    paths.insert(empty_string, base_path);
+
+    let buf = sub_path_placeholders(path, &paths)?;
+    let path = &buf;
+
     let complete_path = base_path.join(path);
 
     let Ok(true_path) = complete_path.canonicalize() else {
         return Err(SmtpError::InvalidAttachmentPath);
     };
-    if !true_path.starts_with(base_path) && !true_path.starts_with(usb_path) {
+    if !paths.values().any(|p| true_path.starts_with(p)) {
         return Err(SmtpError::InvalidAttachmentPath);
     }
     if !complete_path.is_file() {

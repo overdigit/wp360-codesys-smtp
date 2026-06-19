@@ -2,10 +2,11 @@
 name = "wp360-codesys-smtp"
 authors = ["OVERDIGIT <info@overdigit.com>"]
 description = "A SMTP external client daemon for CODESYS."
-version = "0.1.4"
+version = "0.2.0"
 edition = "2024"
 
 [dependencies]
+configparser = "3.2.0"
 inotify = "0.11.1"
 lettre = { version = "0.11.21", features = ["serde"] }
 serde = { version = "1.0.228", features = ["derive"] }
