@@ -10,7 +10,7 @@ use lettre::message::{Attachment, MultiPart, SinglePart};
 use lettre::transport::smtp::authentication::Credentials;
 use lettre::{Message, SmtpTransport, Transport};
 
-use crate::PLACEHOLDERS;
+use crate::util::PLACEHOLDERS;
 
 #[derive(Deserialize_repr, Debug)]
 #[repr(u8)]
