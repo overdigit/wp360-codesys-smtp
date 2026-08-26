@@ -4,8 +4,8 @@ use std::os::unix::fs::PermissionsExt;
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::thread;
 
-mod util;
 mod smtp;
+mod util;
 
 fn main() -> Result<(), Box<dyn Error>> {
     //    env_logger::init();

@@ -89,12 +89,12 @@ impl From<SmtpError> for SmtpErrorRepr {
             SmtpError::InvalidBodyMimetype => 16,
             #[expect(clippy::bool_to_int_with_if)]
             SmtpError::Lettre(ref e) => {
-                128 + if e.is_transient()         { 64 } else { 0 }
-                    + if e.is_permanent()         { 32 } else { 0 }
-                    + if e.is_response()          { 16 } else { 0 }
-                    + if e.is_client()             { 8 } else { 0 }
-                    + if e.is_timeout()            { 4 } else { 0 }
-                    + if e.is_tls()                { 2 } else { 0 }
+                128 + if e.is_transient() { 64 } else { 0 }
+                    + if e.is_permanent() { 32 } else { 0 }
+                    + if e.is_response() { 16 } else { 0 }
+                    + if e.is_client() { 8 } else { 0 }
+                    + if e.is_timeout() { 4 } else { 0 }
+                    + if e.is_tls() { 2 } else { 0 }
                     + if e.is_transport_shutdown() { 1 } else { 0 }
             }
         } + SMTP_ERROR_CODE_BASE;
