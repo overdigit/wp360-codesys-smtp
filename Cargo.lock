@@ -530,6 +530,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "overdigit-codesys-smtp"
+version = "0.2.3"
+dependencies = [
+ "configparser",
+ "inotify",
+ "lettre",
+ "serde",
+ "serde-xml-rs",
+ "serde_repr",
+]
+
+[[package]]
 name = "percent-encoding"
 version = "2.3.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1026,18 +1038,6 @@ dependencies = [
  "serde_json",
  "unicode-xid",
  "wasmparser",
-]
-
-[[package]]
-name = "wp360-codesys-smtp"
-version = "0.2.3"
-dependencies = [
- "configparser",
- "inotify",
- "lettre",
- "serde",
- "serde-xml-rs",
- "serde_repr",
 ]
 
 [[package]]

@@ -1,5 +1,5 @@
 [package]
-name = "wp360-codesys-smtp"
+name = "overdigit-codesys-smtp"
 authors = ["OVERDIGIT <info@overdigit.com>"]
 description = "A SMTP external client daemon for CODESYS."
 version = "0.2.3"
@@ -26,6 +26,17 @@ extended-description = """\
 A SMTP client, using XML messages via Unix Domain Sockets as its interface.\
 Meant for use on OVERDIGIT WP360 PLC devices via the OVERDIGIT WP360 CODESYS library."""
 assets = [
-    ["target/release/wp360-codesys-smtp", "usr/libexec/wp360-codesys-smtp/", "755"],
-    ["dist/codesyscontrol_override.conf", "usr/lib/systemd/system/wp360-codesys-smtp.service.d/", "777"],
+    ["target/release/overdigit-codesys-smtp", "usr/libexec/overdigit-codesys-smtp/", "755"],
+    ["dist/codesyscontrol_override.conf", "usr/lib/systemd/system/overdigit-codesys-smtp.service.d/", "777"],
 ]
+
+[package.metadata.deb.variants.oldlib]
+name = "wp360-codesys-smtp"
+revision = "2"
+maintainer-scripts = "debian/"
+section = "oldlibs"
+depends = "overdigit-codesys-smtp"
+extended-description = """\
+  This is a transitional package. It can safely be removed."""
+assets = []
+systemd-units = { unit-scripts = "." }

@@ -7,8 +7,8 @@ After=codesyscontrol.service
 [Service]
 User=codesyscontrol
 Group=codesyscontrol
-ExecStartPre=-unlink /var/opt/codesyscontrolapi/extfuncs/wp360-smtp.sock
-ExecStart=/usr/libexec/wp360-codesys-smtp/wp360-codesys-smtp
+ExecStartPre=-unlink /var/opt/codesyscontrolapi/extfuncs/overdigit-codesys-smtp.sock
+ExecStart=/usr/libexec/overdigit-codesys-smtp/overdigit-codesys-smtp
 
 [Install]
 WantedBy=codesyscontrol.service
